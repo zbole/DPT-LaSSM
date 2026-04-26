@@ -12,7 +12,8 @@ import torch
 import torch.nn as nn
 import torch.utils.data
 from functools import partial
-
+import math
+import torch.nn.utils as nn_utils
 if sys.version_info >= (3, 10):
     from collections.abc import Iterator
 else:
@@ -175,32 +176,95 @@ class Trainer(TrainerBase):
             self.after_train()
 
     def run_step(self):
+        import math
+        import torch
+        import torch.nn.utils as nn_utils
+
         input_dict = self.comm_info["input_dict"]
         for key in input_dict.keys():
             if isinstance(input_dict[key], torch.Tensor):
                 input_dict[key] = input_dict[key].cuda(non_blocking=True)
-        with torch.cuda.amp.autocast(enabled=self.cfg.enable_amp):
-            output_dict = self.model(input_dict)
-            loss = output_dict["loss"]
-        self.optimizer.zero_grad()
-        if self.cfg.enable_amp:
-            self.scaler.scale(loss).backward()
-            clip_grad_norm_(self.model.parameters(), max_norm=10, norm_type=2)
-            self.scaler.step(self.optimizer)
 
-            # When enable amp, optimizer.step call are skipped if the loss scaling factor is too large.
-            # Fix torch warning scheduler step before optimizer step.
-            scaler = self.scaler.get_scale()
-            self.scaler.update()
-            if scaler <= self.scaler.get_scale():
-                self.scheduler.step()
-        else:
-            loss.backward()
-            self.optimizer.step()
+        # 🚀 探针代码 (修正版)：不再依赖 self.state
+        # 只要跑前几步，我们就能看清数据真相
+        if not hasattr(self, '_probe_count'): self._probe_count = 0
+        if self._probe_count < 5: # 只打印前 5 个 Batch，防止刷屏
+            self._probe_count += 1
+            target_segment = input_dict["segment"]
+            target_instance = input_dict["instance"]
+            
+            print(f"\n# ====== 📊 第 {self._probe_count} 个 Batch 数据探针 ======")
+            # 1. 检查类别 ID 分布
+            unique_classes, counts = torch.unique(target_segment, return_counts=True)
+            print(f"🔍 类别分布 (Class ID : 点数):")
+            for c, cnt in zip(unique_classes.tolist(), counts.tolist()):
+                print(f"   - ID {int(c)} : {int(cnt)} pts")
+            
+            # 2. 检查实例 ID 分布
+            unique_instances = torch.unique(target_instance)
+            valid_instances = unique_instances[unique_instances != -1]
+            print(f"🏘️  有效实例数量 (GT Instances): {len(valid_instances)}")
+            
+            # 3. 检查你最核心的特征 segfromdpt
+            if "segfromdpt" in input_dict:
+                feat = input_dict["segfromdpt"]
+                print(f"🧬 segfromdpt Shape: {list(feat.shape)}, Mean: {feat.mean().item():.4f}")
+            else:
+                print("⚠️  警告：input_dict 中没找到 'segfromdpt' 键！")
+            print("# ===========================================\n")
+                
+        output_dict = self.model(input_dict)
+        loss = output_dict["loss"]
+        
+        # 🛡️ 第一道防线：检查前向 Loss
+        if math.isnan(loss.item()) or math.isinf(loss.item()):
+            print("\n⚠️ [第一防线] 算出 NaN/Inf Loss！已丢弃该批次。")
+            
+            self.optimizer.zero_grad()
+            
+            # 🚀 导师级终极修复：斩断悬空的计算图！防止 OOM！
+            loss = None 
+            output_dict.clear() 
+            del output_dict
+            
+            torch.cuda.empty_cache()
             self.scheduler.step()
+            
+            # 随便传个空字典下去防报错
+            self.comm_info["model_output_dict"] = {} 
+            return
+            
+        self.optimizer.zero_grad()
+        loss.backward() # 算完梯度，PyTorch 会自动释放图
+        
+        # 🛡️ 第二道防线：检查反向梯度！
+        grad_norm = nn_utils.clip_grad_norm_(self.model.parameters(), max_norm=10.0, norm_type=2)
+        
+        if math.isnan(grad_norm) or math.isinf(grad_norm):
+            print("\n☢️ [终极防线] 捕获到核爆级梯度 (NaN/Inf)！已成功拦截，模型未受污染！")
+            
+            self.optimizer.zero_grad()
+            
+            # 🚀 同样手动清理
+            loss = None
+            output_dict.clear()
+            del output_dict
+            
+            torch.cuda.empty_cache()
+            self.scheduler.step()
+            self.comm_info["model_output_dict"] = {}
+            return
+            
+        # 安全更新
+        self.optimizer.step()
+        self.scheduler.step()
+            
         if self.cfg.empty_cache:
             torch.cuda.empty_cache()
+            
         self.comm_info["model_output_dict"] = output_dict
+
+        
 
     def after_epoch(self):
         for h in self.hooks:

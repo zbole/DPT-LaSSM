@@ -6,16 +6,24 @@ from transformers.activations import ACT2FN
 from transformers.models.mamba.configuration_mamba import MambaConfig
 from transformers.models.mamba2.configuration_mamba2 import Mamba2Config
 
-from transformers.models.mamba.modeling_mamba import (
-    selective_scan_fn,
-    causal_conv1d_fn,
-    mamba_inner_fn,
-)
-from transformers.models.mamba2.modeling_mamba2 import mamba_chunk_scan_combined, MambaRMSNormGated
+# 🚀 绕过 HuggingFace，直接从底层 causal_conv1d 库导入
+try:
+    from causal_conv1d import causal_conv1d_fn
+except ImportError:
+    causal_conv1d_fn = None
+    print("Warning: causal_conv1d is not installed. Fast path disabled.")
 
-is_fast_path_available = all(
-    (selective_scan_fn, causal_conv1d_fn, mamba_inner_fn)
-)
+try:
+    from transformers.models.mamba2.modeling_mamba2 import MambaRMSNormGated
+except ImportError:
+    MambaRMSNormGated = None
+
+try:
+    from mamba_ssm.ops.triton.ssd_combined import mamba_chunk_scan_combined
+except ImportError:
+    mamba_chunk_scan_combined = None
+
+is_fast_path_available = causal_conv1d_fn is not None
 
 
 class MambaMixer(nn.Module):

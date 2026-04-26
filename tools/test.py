@@ -12,7 +12,7 @@ from pointcept.engines.defaults import (
 )
 from pointcept.engines.test import TESTERS
 from pointcept.engines.launch import launch
-
+import pointcept.custom.tester
 
 def main_worker(cfg):
     cfg = default_setup(cfg)

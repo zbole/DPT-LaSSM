@@ -13,13 +13,14 @@ if evaluate:
     evaluate_interval = [(1, 2), (100, 1)]
 find_unused_parameters = True
 
-class_names = CLASS_LABELS_200
+class_names = ['Terrain', 'Vegetation', 'Water', 'Bridge', 'Vehicle', 'Boat', 'Building']
 class_ids = VALID_CLASS_IDS_200
-num_classes = len(class_names)
-segment_ignore_index = (-1, 0, 1)
-semantic_num_classes = 198
-num_channels = 96
+num_classes = 7
+semantic_num_classes = 7
+segment_ignore_index = 255
 normalize = True
+
+# to do
 weight = "data/mask3d_scannet200.pth"
 
 # model settings

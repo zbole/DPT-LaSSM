@@ -34,17 +34,24 @@ class SPInsEvaluator(HookBase):
         self.distance_threshes = float("inf")
         self.distance_confs = -float("inf")
 
+        
     def before_train(self):
-        self.valid_class_names = [
-            self.trainer.cfg.data.names[i]
-            for i in range(self.trainer.cfg.data.num_classes)
-            if i not in self.segment_ignore_index
-        ]
-        if self.trainer.cfg.dataset_type == "ScanNet200SpDataset":
-            assert (self.trainer.cfg.data.names[1] == "chair" and
-                    self.trainer.cfg.data.names[2] == "floor" and
-                    self.valid_class_names[0] == "floor")
-            self.valid_class_names[0] = "chair"
+        # 🚀 导师级霸道修改：因为我们只有建筑物有实例标签，所以直接锁定评测类别！
+        self.valid_class_names = ['Building']
+
+        # ==========================================
+        # 👇 下面这些原来的代码，我们直接注释掉，不需要它自作聪明了
+        # ==========================================
+        # self.valid_class_names = [
+        #     self.trainer.cfg.data.names[i]
+        #     for i in range(self.trainer.cfg.data.num_classes)
+        #     if i not in self.segment_ignore_index
+        # ]
+        # if self.trainer.cfg.dataset_type == "ScanNet200SpDataset":
+        #     assert (self.trainer.cfg.data.names[1] == "chair" and
+        #             self.trainer.cfg.data.names[2] == "floor" and
+        #             self.valid_class_names[0] == "floor")
+        #     self.valid_class_names[0] = "chair"
 
     def after_epoch(self):
         torch.cuda.empty_cache()
@@ -61,6 +68,18 @@ class SPInsEvaluator(HookBase):
     def associate_instances(self, pred, segment, instance):
         segment = segment.cpu().numpy()
         instance = instance.cpu().numpy()
+
+        # ========== 🚀 终极 X 光加强版探针 ==========
+        print(f"\n--- 🚨 Val Scene Probe 🚨 ---")
+        unique_segs = np.unique(segment)
+        unique_insts = np.unique(instance)
+        print(f"Segment 唯一值: {unique_segs}")
+        print(f"Instance 唯一值: {unique_insts}")
+        print(f"属于 Building (ID=6) 的点数: {np.sum(segment == 6)}")
+        print(f"属于 Building 的 Instance 个数: {len(np.unique(instance[segment == 6]))}")
+        print(f"-----------------------------\n")
+        # ====================================
+
         void_mask = np.in1d(segment, self.semantic_ignore_index)
 
         assert (
@@ -69,19 +88,29 @@ class SPInsEvaluator(HookBase):
             == pred["pred_masks"].shape[0]
         )
         assert pred["pred_masks"].shape[1] == segment.shape[0] == instance.shape[0]
-        # get gt instances
+        
+        # 🚀 导师级统一：全局使用 7 个类的全量名称
+        full_class_names = ['Terrain', 'Vegetation', 'Water', 'Bridge', 'Vehicle', 'Boat', 'Building']
+        
+        # ----------------------------------------------------
+        # 1. 获取并处理 GT 实例
+        # ----------------------------------------------------
         gt_instances = dict()
-        for name in self.valid_class_names:
+        # 🚀 修复 1：初始化时，为所有 7 个类别都创建空列表，防止 KeyError
+        for name in full_class_names:
             gt_instances[name] = []
+            
         instance_ids, idx, counts = np.unique(
             instance, return_index=True, return_counts=True
         )
         segment_ids = segment[idx]
+        
         for i in range(len(instance_ids)):
             if instance_ids[i] == self.instance_ignore_index:
                 continue
             if segment_ids[i] in self.semantic_ignore_index:
                 continue
+                
             gt_inst = dict()
             gt_inst["instance_id"] = instance_ids[i]
             gt_inst["segment_id"] = segment_ids[i]
@@ -89,18 +118,29 @@ class SPInsEvaluator(HookBase):
             gt_inst["med_dist"] = -1.0
             gt_inst["vert_count"] = counts[i]
             gt_inst["matched_pred"] = []
-            gt_instances[self.valid_class_names[segment_ids[i]]].append(gt_inst)
+            
+            # 🚀 修复 2：使用 full_class_names 获取 GT 名字，并进行安全越界检查
+            raw_gt_id = segment_ids[i]
+            if raw_gt_id < len(full_class_names):
+                gt_name = full_class_names[raw_gt_id]
+                gt_instances[gt_name].append(gt_inst)
+            # 如果越界了（比如有些脏数据），直接丢弃，防止崩溃
 
-        # get pred instances and associate with gt
+        # ----------------------------------------------------
+        # 2. 获取并处理 Pred 实例
+        # ----------------------------------------------------
         pred_instances = dict()
-        for name in self.valid_class_names:
+        # 同样为所有 7 个类别初始化空列表
+        for name in full_class_names:
             pred_instances[name] = []
+            
         instance_id = 0
         for i in range(len(pred["pred_classes"])):
             if pred["pred_classes"][i] in self.semantic_ignore_index:
                 continue
+                
             pred_inst = dict()
-            pred_inst["uuid"] = uuid4()
+            pred_inst["uuid"] = uuid4() # 如果你有 import uuid，保留这行，否则注释掉
             pred_inst["instance_id"] = instance_id
             pred_inst["segment_id"] = pred["pred_classes"][i]
             pred_inst["confidence"] = pred["pred_scores"][i]
@@ -109,10 +149,20 @@ class SPInsEvaluator(HookBase):
             pred_inst["void_intersection"] = np.count_nonzero(
                 np.logical_and(void_mask, pred_inst["mask"])
             )
+            
             if pred_inst["vert_count"] < self.min_region_sizes:
                 continue  # skip if empty
-            segment_name = self.valid_class_names[pred_inst["segment_id"]]
+                
+            raw_id = pred_inst["segment_id"]
+            
+            # 🚀 修复 3：使用 full_class_names 获取 Pred 名字
+            if raw_id < len(full_class_names):
+                segment_name = full_class_names[raw_id]
+            else:
+                continue # 如果预测出了奇怪的越界 ID，直接跳过
+                
             matched_gt = []
+            # 现在字典里肯定有 segment_name（因为上面所有 full_class_names 都初始化了），绝不会 KeyError
             for gt_idx, gt_inst in enumerate(gt_instances[segment_name]):
                 intersection = np.count_nonzero(
                     np.logical_and(
@@ -126,12 +176,22 @@ class SPInsEvaluator(HookBase):
                     pred_inst_["intersection"] = intersection
                     matched_gt.append(gt_inst_)
                     gt_inst["matched_pred"].append(pred_inst_)
+                    
             pred_inst["matched_gt"] = matched_gt
             pred_instances[segment_name].append(pred_inst)
             instance_id += 1
+            
         return gt_instances, pred_instances
 
     def evaluate_matches(self, scenes):
+        # ========== 🚀 插入调试代码，看看到底有没有实例 ==========
+        # 把这里的 matches 改成了 scenes
+        total_gt_buildings = sum([len(scene['gt'].get('Building', [])) for scene in scenes])
+        total_pred_buildings = sum([len(scene['pred'].get('Building', [])) for scene in scenes])
+        print(f"\n[DEBUG] 统共找到 Building GT 实例: {total_gt_buildings} 个")
+        print(f"[DEBUG] 统共找到 Building Pred 实例: {total_pred_buildings} 个\n")
+        # =======================================================
+        
         overlaps = self.overlaps
         min_region_sizes = [self.min_region_sizes]
         dist_threshes = [self.distance_threshes]

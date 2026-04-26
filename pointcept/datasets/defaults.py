@@ -30,6 +30,7 @@ class DefaultDataset(Dataset):
         "segment",
         "instance",
         "pose",
+        "superpoint",  # 🚀 把超点加入合法名单！
     ]
 
     def __init__(

@@ -10,3 +10,6 @@ from .scannet_pair import ScanNetPairDataset
 
 # dataloader
 from .dataloader import MultiDatasetDataloader
+
+# add on
+from .transform import *

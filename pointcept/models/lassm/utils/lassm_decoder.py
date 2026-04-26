@@ -92,6 +92,7 @@ class SSM(nn.Module):
         Mamba = Mamba2Mixer
         _layer_cfg = Mamba2Config(
             hidden_size=d_model,
+            num_heads=(d_model * 2) // 64,
             state_size=64,
             n_groups=1,
             head_dim=64

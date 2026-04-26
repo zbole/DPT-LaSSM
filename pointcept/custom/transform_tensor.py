@@ -1249,3 +1249,60 @@ class InsClassMapT(object):
             new_segment[data_dict["segment"] == ins_cls_id] = i
         data_dict["segment"] = new_segment
         return data_dict
+
+
+import os
+
+@TRANSFORMS.register_module()
+class LoadSegFromDPT(object):
+    def __init__(self, data_root="/lus/lfs1aip2/projects/b6ae/datasets/UrbanBIS/processed_Stage2"):
+        # 我们把根目录作为参数传进来，默认是你配置里的目录
+        self.data_root = data_root
+
+    def __call__(self, data_dict):
+        # 🚀 导师级找路逻辑：条条大路通罗马
+        base_dir = None
+        
+        # 尝试 1：如果极其幸运，它带了绝对路径
+        if 'coord_path' in data_dict:
+            base_dir = os.path.dirname(data_dict['coord_path'])
+        elif 'data_path' in data_dict:
+            base_dir = os.path.dirname(data_dict['data_path'])
+            
+        # 尝试 2：使用 name 和 split 强行拼接！(DefaultDataset 绝对会传 name)
+        elif 'name' in data_dict:
+            # data_dict['name'] 通常是 "Area21_15"
+            # DefaultDataset 默认把数据按 split/name 存放
+            split = data_dict.get('split', 'train') # 假设找不到 split 默认去 train 里找
+            
+            # 有些数据集直接把所有数据堆在 train 目录下，有的会有子目录
+            possible_dir = os.path.join(self.data_root, split, data_dict['name'])
+            
+            if os.path.exists(possible_dir):
+                base_dir = possible_dir
+            else:
+                # 如果找不到，尝试暴力搜索整个 data_root (虽然慢，但绝对能找到)
+                import glob
+                search_pattern = os.path.join(self.data_root, '**', data_dict['name'])
+                found = glob.glob(search_pattern, recursive=True)
+                if found:
+                    base_dir = found[0]
+
+        if not base_dir:
+            # 把当前拥有的 key 打印出来，这样即使报错我们也能知道该用哪个 key！
+            available_keys = list(data_dict.keys())
+            raise ValueError(f"无法找到数据路径！目前字典里只有这些键: {available_keys}")
+
+        # 读取 7 维 One-hot 特征
+        seg_path = os.path.join(base_dir, 'segfromdpt.npy')
+        
+        if not os.path.exists(seg_path):
+             raise FileNotFoundError(f"找到了目录 {base_dir}，但里面没有 segfromdpt.npy！")
+             
+        seg_feature = np.load(seg_path)
+        
+        # 转换为 Tensor，并确保它和 coord/color 在同一个设备上
+        device = data_dict['coord'].device if 'coord' in data_dict else 'cpu'
+        data_dict['segfromdpt'] = torch.from_numpy(seg_feature).float().to(device)
+        
+        return data_dict
